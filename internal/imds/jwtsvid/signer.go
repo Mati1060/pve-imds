@@ -31,22 +31,45 @@ type Signer struct {
 	cfg        config.JWTSVIDConfig
 	joseSigner jose.Signer
 	kid        string // pre-computed RFC 7638 thumbprint
+
+	pools PoolLookup
+	tags  TagRegistry
 }
+
+// PoolLookup resolves a VM's Proxmox resource pool.
+type PoolLookup interface {
+	PoolOf(vmid int) (pool string, ok bool, err error)
+}
+
+// TagRegistry filters tags down to those registered in datacenter.cfg.
+type TagRegistry interface {
+	Registered(tags []string) ([]string, error)
+}
+
+// Option configures a [Signer].
+type Option func(*Signer)
+
+// WithPools makes tokens carry the VM's resource pool in the pool claim.
+func WithPools(p PoolLookup) Option { return func(s *Signer) { s.pools = p } }
+
+// WithTagRegistry makes tokens carry the VM's registered tags in the
+// registered_tags claim.
+func WithTagRegistry(r TagRegistry) Option { return func(s *Signer) { s.tags = r } }
 
 // NewSigner reads the RSA private key at cfg.PrivateKeyPath, computes its kid,
 // and prepares the jose.Signer. Returns an error if the key cannot be read or
 // is not an RSA key.
-func NewSigner(cfg config.JWTSVIDConfig) (*Signer, error) {
+func NewSigner(cfg config.JWTSVIDConfig, opts ...Option) (*Signer, error) {
 	privKey, err := loadRSAPrivateKey(cfg.PrivateKeyPath)
 	if err != nil {
 		return nil, fmt.Errorf("jwtsvid: load private key from %s: %w", cfg.PrivateKeyPath, err)
 	}
-	return newSignerFromKey(cfg, privKey)
+	return newSignerFromKey(cfg, privKey, opts...)
 }
 
 // newSignerFromKey constructs a Signer from an already-loaded key. Used by
 // tests to avoid touching the filesystem.
-func newSignerFromKey(cfg config.JWTSVIDConfig, privKey *rsa.PrivateKey) (*Signer, error) {
+func newSignerFromKey(cfg config.JWTSVIDConfig, privKey *rsa.PrivateKey, options ...Option) (*Signer, error) {
 	kid, err := computeKID(&privKey.PublicKey)
 	if err != nil {
 		return nil, fmt.Errorf("jwtsvid: compute kid: %w", err)
@@ -62,7 +85,11 @@ func newSignerFromKey(cfg config.JWTSVIDConfig, privKey *rsa.PrivateKey) (*Signe
 		return nil, fmt.Errorf("jwtsvid: create jose signer: %w", err)
 	}
 
-	return &Signer{cfg: cfg, joseSigner: joseSig, kid: kid}, nil
+	s := &Signer{cfg: cfg, joseSigner: joseSig, kid: kid}
+	for _, o := range options {
+		o(s)
+	}
+	return s, nil
 }
 
 // IssueClaims carries the per-VM data included as extra JWT claims.
@@ -72,14 +99,35 @@ type IssueClaims struct {
 	Name     string
 	Hostname string
 	Meta     map[string]string
+
+	// Pool is the VM's resource pool, empty when it is in none.
+	Pool string
+	// RegisteredTags are the VM's tags that are registered tags in
+	// datacenter.cfg, so only users with Sys.Modify on "/" can set them.
+	RegisteredTags []string
+	// Services are the names declared in the VM's <!--#services block.
+	Services []string
+	// CSRSHA256 is the SHA-256 of a DER certificate request the token is
+	// bound to, or nil.
+	CSRSHA256 []byte
 }
 
 // extraClaims is the JSON-serialisable form of the VM-specific extra claims.
 type extraClaims struct {
-	UUID     string            `json:"uuid"`
-	Name     string            `json:"name,omitempty"`
-	Hostname string            `json:"hostname,omitempty"`
-	Meta     map[string]string `json:"meta,omitempty"`
+	UUID           string            `json:"uuid"`
+	Name           string            `json:"name,omitempty"`
+	Hostname       string            `json:"hostname,omitempty"`
+	Meta           map[string]string `json:"meta,omitempty"`
+	Pool           string            `json:"pool,omitempty"`
+	RegisteredTags []string          `json:"registered_tags,omitempty"`
+	Services       []string          `json:"services,omitempty"`
+	Confirmation   *confirmation     `json:"cnf,omitempty"`
+}
+
+// confirmation is the RFC 7800 cnf claim. x5rt#S256 binds the token to a
+// certificate request, as step-ca's JWK and PVE provisioners expect.
+type confirmation struct {
+	CSRSHA256 string `json:"x5rt#S256"`
 }
 
 // Issue mints a signed JWT-SVID for ic and the requested audience. The token
@@ -98,6 +146,13 @@ func (s *Signer) Issue(ic IssueClaims, audience string) (string, error) {
 		Name:     ic.Name,
 		Hostname: ic.Hostname,
 		Meta:     ic.Meta,
+
+		Pool:           ic.Pool,
+		RegisteredTags: ic.RegisteredTags,
+		Services:       ic.Services,
+	}
+	if ic.CSRSHA256 != nil {
+		extra.Confirmation = &confirmation{CSRSHA256: base64.RawURLEncoding.EncodeToString(ic.CSRSHA256)}
 	}
 	token, err := josejwt.Signed(s.joseSigner).Claims(std).Claims(extra).Serialize()
 	if err != nil {
@@ -105,6 +160,9 @@ func (s *Signer) Issue(ic IssueClaims, audience string) (string, error) {
 	}
 	return token, nil
 }
+
+// TrustDomain returns the SPIFFE trust domain used in the sub claim.
+func (s *Signer) TrustDomain() string { return s.cfg.TrustDomain }
 
 // KID returns the key identifier embedded in every issued token's header.
 func (s *Signer) KID() string { return s.kid }

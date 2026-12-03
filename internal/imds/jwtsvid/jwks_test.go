@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"log/slog"
@@ -103,6 +104,31 @@ func TestJWKSSingleNode(t *testing.T) {
 	expected, err := computeKID(&key.PublicKey)
 	require.NoError(t, err)
 	assert.Equal(t, expected, jwk.KeyID)
+
+	// x5c carries the node certificate, which holds the same key.
+	require.Len(t, jwk.Certificates, 1)
+	assert.Equal(t, "pve-ssl", jwk.Certificates[0].Subject.CommonName)
+	assert.True(t, key.PublicKey.Equal(jwk.Certificates[0].PublicKey))
+}
+
+func TestJWKSX5CMatchesFile(t *testing.T) {
+	dir := t.TempDir()
+	makeNodeDir(t, dir, "pve-node1")
+	data, err := os.ReadFile(filepath.Join(dir, "pve-node1", "pve-ssl.pem"))
+	require.NoError(t, err)
+	block, _ := pem.Decode(data)
+	require.NotNil(t, block)
+
+	resp := getJWKS(t, dir)
+	var body struct {
+		Keys []struct {
+			X5C []string `json:"x5c"`
+		} `json:"keys"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	require.Len(t, body.Keys, 1)
+	// RFC 7517: x5c entries are standard (not URL-safe) base64 of the DER.
+	assert.Equal(t, []string{base64.StdEncoding.EncodeToString(block.Bytes)}, body.Keys[0].X5C)
 }
 
 func TestJWKSMultiNode(t *testing.T) {

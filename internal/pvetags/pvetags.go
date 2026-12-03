@@ -42,16 +42,43 @@ func New(fs afero.Fs, path string) *Registry {
 // compared case-insensitively unless "tag-style" sets case-sensitive=1, as
 // Proxmox does. A missing datacenter.cfg means no tags are registered.
 func (r *Registry) IsRegistered(tag string) (bool, error) {
-	raw, err := afero.ReadFile(r.fs, r.path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
+	reg, err := r.Registered([]string{tag})
 	if err != nil {
-		return false, fmt.Errorf("pvetags: read %s: %w", r.path, err)
+		return false, err
+	}
+	return len(reg) == 1, nil
+}
+
+// Registered returns the tags in tags that are registered, in their original
+// order and spelling, reading datacenter.cfg once. Comparison follows the
+// same rules as [Registry.IsRegistered].
+func (r *Registry) Registered(tags []string) ([]string, error) {
+	registered, caseSensitive, err := r.load()
+	if err != nil {
+		return nil, err
 	}
 
-	var registered []string
-	caseSensitive := false
+	var out []string
+	for _, tag := range tags {
+		for _, t := range registered {
+			if t == tag || (!caseSensitive && strings.EqualFold(t, tag)) {
+				out = append(out, tag)
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+// load reads the registered tags and the case-sensitivity setting.
+func (r *Registry) load() (registered []string, caseSensitive bool, err error) {
+	raw, err := afero.ReadFile(r.fs, r.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("pvetags: read %s: %w", r.path, err)
+	}
 
 	scanner := bufio.NewScanner(bytes.NewReader(raw))
 	for scanner.Scan() {
@@ -62,7 +89,12 @@ func (r *Registry) IsRegistered(tag string) (bool, error) {
 		val = strings.TrimSpace(val)
 		switch strings.TrimSpace(key) {
 		case "registered-tags":
-			registered = strings.Split(val, ";")
+			registered = nil
+			for t := range strings.SplitSeq(val, ";") {
+				if t = strings.TrimSpace(t); t != "" {
+					registered = append(registered, t)
+				}
+			}
 		case "tag-style":
 			for opt := range strings.SplitSeq(val, ",") {
 				k, v, _ := strings.Cut(strings.TrimSpace(opt), "=")
@@ -73,14 +105,7 @@ func (r *Registry) IsRegistered(tag string) (bool, error) {
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return false, fmt.Errorf("pvetags: scan %s: %w", r.path, err)
+		return nil, false, fmt.Errorf("pvetags: scan %s: %w", r.path, err)
 	}
-
-	for _, t := range registered {
-		t = strings.TrimSpace(t)
-		if t == tag || (!caseSensitive && strings.EqualFold(t, tag)) {
-			return true, nil
-		}
-	}
-	return false, nil
+	return registered, caseSensitive, nil
 }

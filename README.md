@@ -106,17 +106,55 @@ When decoded, a token contains these claims:
   "jti": "6023722e-2af9-4f92-8a45-1fb98ccf4e11",
   "meta": {
     "another-tag": "",
-    "centos-stream-9": "",
+    "netbird": "",
     "pve:node": "test-node",
     "pve:vmid": "106"
   },
   "name": "test-host",
-  "sub": "spiffe://test-node/106",
+  "pool": "relay",
+  "registered_tags": ["netbird"],
+  "services": ["relay.anycast"],
+  "sub": "spiffe://px/106",
   "uuid": "2c8c7c76-a26c-4eb7-b04c-bf52bc095b81"
 }
 ```
 
-A relying party can verify the signature of this token using the JWKS endpoint at `http://169.254.169.254/.well-known/jwks.json`. Rather than managing its own signing keys, `pve-imds` uses Proxmox's PKI. Tokens are signed using the node's private key, and the public keys of all nodes in the cluster are made available via the JWKS endpoint.
+| Claim | Meaning |
+|---|---|
+| `sub` | `spiffe://<trust domain>/<vmid>`. The trust domain is `jwtsvid.trust_domain`, or the cluster name from `/etc/pve/corosync.conf` when that is unset, so it is the same on every node and survives migration. Only a node outside a cluster falls back to its hostname |
+| `meta` | `pve:vmid`, `pve:node`, and every VM tag as a key with an empty value |
+| `pool` | The VM's resource pool, from `/etc/pve/user.cfg`. Left out when the VM is in no pool |
+| `registered_tags` | The VM's tags that are listed in `registered-tags` in `/etc/pve/datacenter.cfg`. Only users with `Sys.Modify` on `/` can set those, so unlike `meta` they are safe to authorize on. Left out when there are none |
+| `services` | The names in the VM's `<!--#services` Notes block (below). Left out when there is none |
+| `cnf` | `{"x5rt#S256": "<base64url SHA-256>"}` when the request carried `csr_sha256` (below) |
+
+Pool and tag files are read on every request, like for templated user-data. If they can't be read the request fails with 503 rather than returning a token with fewer claims.
+
+A relying party can verify the signature of this token using the JWKS endpoint at `http://169.254.169.254/.well-known/jwks.json`. Rather than managing its own signing keys, `pve-imds` uses Proxmox's PKI. Tokens are signed using the node's private key, and the public keys of all nodes in the cluster are made available via the JWKS endpoint. Each key carries its node's `pve-ssl.pem` certificate in `x5c`, so a relying party that pins the cluster root (`/etc/pve/pve-root-ca.pem`) can check that a key belongs to a cluster node, and which one.
+
+### Certificates from step-ca
+
+The [step-ca fork with a `PVE` provisioner](https://github.com/Mati1060/certificates) issues X.509 certificates to VMs based on these tokens. A token for it must be bound to one certificate request: send the request's SHA-256 as `csr_sha256`, either as 64 hex digits or base64url:
+
+```bash
+VMID=106
+step certificate create --csr "spiffe://px/$VMID" vm.csr vm.key --no-password --insecure
+sum=$(openssl req -in vm.csr -outform DER | sha256sum | cut -d' ' -f1)
+token=$(curl -s -X POST http://169.254.169.254/pve-imds/jwtsvid \
+  -d "audience=https://ca.example.com/1.0/sign#pve/px" -d "csr_sha256=$sum")
+step ca sign --token "$token" vm.csr vm.crt
+```
+
+A VM can ask for names beyond what the CA's rules grant it by default in a `<!--#services` block in its Notes. It holds a YAML list of DNS names; the CA decides which of them the VM may have:
+
+```
+<!--#services
+- relay.anycast
+- api.svc.example.internal
+-->
+```
+
+Names are lowercased and must be plain DNS names (no wildcards). A block that isn't such a list makes every token request for the VM fail with 422 and an error naming the problem.
 
 ## NoCloud datasource
 
@@ -496,9 +534,13 @@ The service unit only allows IPv4 sockets. If the manifest server is only reacha
 
 ## Configuration
 
-`pve-imds` reads `/etc/pve-imds/config.yaml` if it exists (or the file given with `--config`). Every option can also be set with an environment variable, e.g. `PVE_IMDS_SECRETS_ENABLED=true`. The options for NoCloud, templated user-data and PXE provisioning:
+`pve-imds` reads `/etc/pve-imds/config.yaml` if it exists (or the file given with `--config`). Every option can also be set with an environment variable, e.g. `PVE_IMDS_SECRETS_ENABLED=true`. The options for JWT-SVIDs, NoCloud, templated user-data and PXE provisioning:
 
 ```yaml
+jwtsvid:
+  trust_domain: px.example.com  # SPIFFE trust domain in sub; set the same value on every node
+                                # (default: the cluster name from /etc/pve/corosync.conf)
+
 nocloud:
   enabled: true            # serve /nocloud/ (default: true)
 

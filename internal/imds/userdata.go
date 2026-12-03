@@ -11,6 +11,7 @@ import (
 	"io"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -19,6 +20,7 @@ import (
 const userDataOpenTag = "<!--#user-data"
 const networkConfigOpenTag = "<!--#network-config"
 const pxeOpenTag = "<!--#pxe"
+const servicesOpenTag = "<!--#services"
 const blockPrefix = "<!--#"
 const userDataCloseTag = "-->"
 
@@ -170,6 +172,58 @@ func ParsePXEBlock(description string) (PXEBlock, error) {
 		return PXEBlock{}, fmt.Errorf("%w: disk %q must match %s", ErrInvalidPXEBlock, blk.Disk, pxeDiskRe)
 	}
 	return blk, nil
+}
+
+// serviceNameRe is the form of a name in a <!--#services block: a
+// lowercase DNS name of one or more labels, without a trailing dot.
+var serviceNameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$`)
+
+// ErrInvalidServicesBlock is returned by [ParseServicesBlock] when a
+// <!--#services block is present but its content is not valid.
+var ErrInvalidServicesBlock = errors.New("invalid services block")
+
+// ParseServicesBlock extracts the service names a VM declares in its Notes.
+// The block wraps a YAML list of DNS names:
+//
+//	<!--#services
+//	- relay.anycast
+//	- api.svc.example.internal
+//	-->
+//
+// Names are lowercased and a trailing dot is dropped; duplicates are
+// removed, keeping the first. Each name must then be at most 253 characters
+// of DNS labels ([a-z0-9-], not starting or ending with "-"); wildcards are
+// not allowed. A VM with no block, or an empty one, declares nothing and gets
+// (nil, nil). Anything else that is not such a list returns an error wrapping
+// [ErrInvalidServicesBlock].
+//
+// The names are only a claim: the relying party decides which of them the
+// VM may use.
+func ParseServicesBlock(description string) ([]string, error) {
+	raw, ok := blockContent(description, servicesOpenTag)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+
+	var names []string
+	if err := yaml.Unmarshal([]byte(raw), &names); err != nil {
+		return nil, fmt.Errorf("%w: must be a YAML list of names: %w", ErrInvalidServicesBlock, err)
+	}
+
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		name := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(n)), ".")
+		if len(name) > 253 || !serviceNameRe.MatchString(name) {
+			return nil, fmt.Errorf("%w: %q is not a DNS name", ErrInvalidServicesBlock, n)
+		}
+		if !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
 }
 
 // ParseUserData extracts embedded user-data from a Proxmox VM description.

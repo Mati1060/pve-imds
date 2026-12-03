@@ -6,7 +6,6 @@
 package config
 
 import (
-	"os"
 	"time"
 )
 
@@ -22,7 +21,10 @@ type JWTSVIDConfig struct {
 	// to build the JWKS response. Each subdirectory must contain pve-ssl.pem.
 	NodesDir string `mapstructure:"nodes_dir"`
 	// TrustDomain is the SPIFFE trust domain used in the sub claim, e.g.
-	// "pve.example.com". Defaults to the node's hostname.
+	// "px.example.com". It must be the same on every node, or a VM's SPIFFE
+	// ID changes when it migrates. Empty means the cluster name from
+	// /etc/pve/corosync.conf, or the hostname on a node that is not in a
+	// cluster.
 	TrustDomain string `mapstructure:"trust_domain"`
 }
 
@@ -145,7 +147,6 @@ type Config struct {
 
 // Default returns a Config with sensible defaults.
 func Default() Config {
-	hostname, _ := os.Hostname()
 	return Config{
 		LogLevel: "info",
 		Emulate:  "openstack",
@@ -153,7 +154,6 @@ func Default() Config {
 			PrivateKeyPath: "/etc/pve/local/pve-ssl.key",
 			TokenTTL:       5 * time.Minute,
 			NodesDir:       "/etc/pve/nodes",
-			TrustDomain:    hostname,
 		},
 		NoCloud: NoCloudConfig{
 			Enabled: true,

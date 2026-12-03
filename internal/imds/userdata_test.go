@@ -367,3 +367,49 @@ func TestParsePXEBlock(t *testing.T) {
 		})
 	}
 }
+
+func TestParseServicesBlock(t *testing.T) {
+	tests := []struct {
+		name string
+		desc string
+		want []string
+	}{
+		{"none", "just notes", nil},
+		{"unclosed", "<!--#services\n- a.example\n", nil},
+		{"empty", "<!--#services\n-->", nil},
+		{"empty list", "<!--#services\n[]\n-->", nil},
+		{"list", "<!--#services\n- relay.anycast\n- api.svc.example.internal\n-->", []string{"relay.anycast", "api.svc.example.internal"}},
+		{"normalised and deduplicated", "<!--#services\n- Relay.Anycast.\n- relay.anycast\n- x\n-->", []string{"relay.anycast", "x"}},
+		{"flow list", "<!--#services [a.example, b.example] -->", []string{"a.example", "b.example"}},
+		{
+			"next to other blocks",
+			"<!--#pxe\nimage: debian13\n-->\n<!--#services\n- svc.example\n-->\n<!--#user-data\n#cloud-config\n-->",
+			[]string{"svc.example"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseServicesBlock(tc.desc)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestParseServicesBlockInvalid(t *testing.T) {
+	for name, desc := range map[string]string{
+		"mapping":      "<!--#services\nname: a.example\n-->",
+		"scalar":       "<!--#services\na.example\n-->",
+		"wildcard":     "<!--#services\n- '*.example'\n-->",
+		"underscore":   "<!--#services\n- a_b.example\n-->",
+		"empty name":   "<!--#services\n- ''\n-->",
+		"leading dash": "<!--#services\n- -a.example\n-->",
+		"empty label":  "<!--#services\n- a..example\n-->",
+		"nested list":  "<!--#services\n- [a.example]\n-->",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseServicesBlock(desc)
+			require.ErrorIs(t, err, ErrInvalidServicesBlock)
+		})
+	}
+}
