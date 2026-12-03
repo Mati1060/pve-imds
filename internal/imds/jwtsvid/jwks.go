@@ -44,7 +44,8 @@ func NewJWKSHandler(nodesDir string, log *slog.Logger) http.HandlerFunc {
 }
 
 // buildJWKS scans nodesDir for pve-ssl.pem files and returns a JWKS containing
-// the RSA public key from each, with kid set to the RFC 7638 thumbprint.
+// the RSA public key from each, with kid set to the RFC 7638 thumbprint and
+// x5c set to the node certificate.
 func buildJWKS(nodesDir string, log *slog.Logger) (jwksResponse, error) {
 	entries, err := os.ReadDir(nodesDir)
 	if err != nil {
@@ -57,7 +58,7 @@ func buildJWKS(nodesDir string, log *slog.Logger) (jwksResponse, error) {
 			continue
 		}
 		certPath := filepath.Join(nodesDir, e.Name(), "pve-ssl.pem")
-		pub, err := loadRSAPublicKeyFromCert(certPath)
+		cert, pub, err := loadRSACert(certPath)
 		if err != nil {
 			log.Warn("jwtsvid: skipping node cert", "path", certPath, "err", err)
 			continue
@@ -72,31 +73,34 @@ func buildJWKS(nodesDir string, log *slog.Logger) (jwksResponse, error) {
 			KeyID:     kid,
 			Algorithm: string(jose.RS256),
 			Use:       "sig",
+			// x5c lets relying parties check that the key belongs to a
+			// node certificate issued by the cluster's root CA.
+			Certificates: []*x509.Certificate{cert},
 		})
 	}
 
 	return jwksResponse{Keys: keys}, nil
 }
 
-// loadRSAPublicKeyFromCert reads the first CERTIFICATE PEM block from path and
-// returns its RSA public key. Returns an error if the file cannot be read, no
-// certificate block is found, or the key is not RSA.
-func loadRSAPublicKeyFromCert(path string) (*rsa.PublicKey, error) {
+// loadRSACert reads the first CERTIFICATE PEM block from path and returns the
+// certificate and its RSA public key. Returns an error if the file cannot be
+// read, no certificate block is found, or the key is not RSA.
+func loadRSACert(path string) (*x509.Certificate, *rsa.PublicKey, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	block, _ := pem.Decode(data)
 	if block == nil || block.Type != "CERTIFICATE" {
-		return nil, fmt.Errorf("no CERTIFICATE block in %s", path)
+		return nil, nil, fmt.Errorf("no CERTIFICATE block in %s", path)
 	}
 	cert, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		return nil, fmt.Errorf("parse certificate %s: %w", path, err)
+		return nil, nil, fmt.Errorf("parse certificate %s: %w", path, err)
 	}
 	pub, ok := cert.PublicKey.(*rsa.PublicKey)
 	if !ok {
-		return nil, fmt.Errorf("certificate in %s does not contain an RSA public key", path)
+		return nil, nil, fmt.Errorf("certificate in %s does not contain an RSA public key", path)
 	}
-	return pub, nil
+	return cert, pub, nil
 }

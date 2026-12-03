@@ -71,3 +71,18 @@ func TestIsRegisteredReflectsChanges(t *testing.T) {
 	ok, _ = r.IsRegistered("b")
 	assert.True(t, ok)
 }
+
+func TestRegistered(t *testing.T) {
+	r := registry(t, "registered-tags: pve-imds-k8s;Netbird;;\n")
+
+	got, err := r.Registered([]string{"web", "netbird", "pve-imds-k8s", ""})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"netbird", "pve-imds-k8s"}, got)
+}
+
+func TestRegisteredMissingFile(t *testing.T) {
+	r := New(afero.NewMemMapFs(), DefaultDatacenterCfgPath)
+	got, err := r.Registered([]string{"prod"})
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}

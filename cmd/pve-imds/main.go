@@ -31,6 +31,8 @@ import (
 	"github.com/wyattanderson/pve-imds/internal/logging"
 	"github.com/wyattanderson/pve-imds/internal/manager"
 	"github.com/wyattanderson/pve-imds/internal/provision"
+	"github.com/wyattanderson/pve-imds/internal/pvepool"
+	"github.com/wyattanderson/pve-imds/internal/pvetags"
 	"github.com/wyattanderson/pve-imds/internal/pxestate"
 	"github.com/wyattanderson/pve-imds/internal/tapwatch"
 	"github.com/wyattanderson/pve-imds/internal/userdata"
@@ -132,6 +134,12 @@ func runServe() error {
 
 	logger := logging.New(cfg.LogLevel)
 
+	trustDomain, err := jwtsvid.ResolveTrustDomain(cfg.JWTSVID.TrustDomain, afero.NewOsFs(), logger)
+	if err != nil {
+		return err
+	}
+	cfg.JWTSVID.TrustDomain = trustDomain
+
 	userData, err := userdata.FromConfig(cfg.Secrets, afero.NewOsFs(), logger)
 	if err != nil {
 		return fmt.Errorf("configure secrets: %w", err)
@@ -204,7 +212,10 @@ func runServe() error {
 		fx.Provide(func() *nocloud.Server { return noCloudServer }),
 		fx.Provide(func() *pxe.Server { return pxeServer }),
 		fx.Provide(func(cfg config.Config) (*jwtsvid.Signer, error) {
-			return jwtsvid.NewSigner(cfg.JWTSVID)
+			return jwtsvid.NewSigner(cfg.JWTSVID,
+				jwtsvid.WithPools(pvepool.New(afero.NewOsFs(), pvepool.DefaultUserCfgPath)),
+				jwtsvid.WithTagRegistry(pvetags.New(afero.NewOsFs(), pvetags.DefaultDatacenterCfgPath)),
+			)
 		}),
 		fx.Provide(tapwatch.NewNetlinkConn),
 		fx.Provide(tapwatch.New),
