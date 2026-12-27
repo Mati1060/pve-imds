@@ -267,7 +267,7 @@ func TestBoot(t *testing.T) {
 		{
 			name:        "chain once",
 			opts:        envOpts{rec: testRecord(testUUID, talosBlock)},
-			wantBody:    "#!ipxe\nchain " + talosURL + "\n",
+			wantBody:    provision.ChainScript(talosURL),
 			wantOutcome: provision.OutcomeChainOnce,
 		},
 		{

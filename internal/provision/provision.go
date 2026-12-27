@@ -59,6 +59,16 @@ const (
 // ExitScript makes iPXE return to the firmware, which boots the next device.
 const ExitScript = "#!ipxe\nexit\n"
 
+// ChainScript returns the script that chains a chain image's url. Chain
+// targets are outside the metadata service, so the script first drops any
+// static link-local address the boot CD used to reach /pxe and runs full
+// network configuration. Own settings of a network device win over the ones
+// DHCP stores beneath it, so the clear must come first. With a boot CD that
+// already ran DHCP, the clears do nothing and dhcp configures again.
+func ChainScript(url string) string {
+	return "#!ipxe\nclear netX/ip ||\nclear netX/netmask ||\ndhcp\nchain " + url + "\n"
+}
+
 var (
 	// ErrMismatch is returned by [Provisioner.Done] when the report does not
 	// match the desired state or the manifest.
@@ -249,7 +259,7 @@ func (p *Provisioner) Boot(ctx context.Context, uuid string, d Desired) (Plan, s
 				return plan, ExitScript
 			}
 		}
-		return plan, "#!ipxe\nchain " + plan.Entry.URL + "\n"
+		return plan, ChainScript(plan.Entry.URL)
 	}
 }
 

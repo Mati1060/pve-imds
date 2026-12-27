@@ -349,7 +349,7 @@ Then, once per scope and VM:
 There are two image types:
 
 - **disk**: a `raw.zst` disk image. `/pxe` chains a live OS (a UKI served by `pve-imds` at `/pxe/live.efi`). The live OS fetches `/pxe/job`, writes the image to the VM's disk and reports it with `POST /pxe/done`, which records the VM as provisioned.
-- **chain**: a remote iPXE target, such as a [Talos Image Factory](https://factory.talos.dev/) URL. `/pxe` answers `chain <url>`. With `boot: once` (the default) the VM is recorded as provisioned just before the chain, so it boots from disk afterwards; with `boot: always` it is chained on every boot and no state is kept.
+- **chain**: a remote iPXE target, such as a [Talos Image Factory](https://factory.talos.dev/) URL. `/pxe` answers a script that clears any static address the boot CD set on the interface, runs `dhcp` (chain targets are outside the metadata service, so they need the VM's real network), then `chain <url>`. With `boot: once` (the default) the VM is recorded as provisioned just before the chain, so it boots from disk afterwards; with `boot: always` it is chained on every boot and no state is kept.
 
 ### The `<!--#pxe` block
 

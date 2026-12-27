@@ -228,7 +228,7 @@ func TestBootDecisionTable(t *testing.T) {
 			name:        "chain once, no record → record then chain",
 			desired:     Desired{Image: "talos"},
 			wantOutcome: OutcomeChainOnce,
-			wantScript:  "#!ipxe\nchain " + talosURL + "\n",
+			wantScript:  ChainScript(talosURL),
 			wantVersion: "v1.14.2",
 			wantPut:     &pxestate.Record{Image: "talos", Version: "v1.14.2", ProvisionedAt: testNow, Method: MethodChain},
 			wantGets:    1,
@@ -238,7 +238,7 @@ func TestBootDecisionTable(t *testing.T) {
 			desired:     Desired{Image: "talos", Version: "v1.14.2"},
 			state:       rec("talos", "v1.14.1"),
 			wantOutcome: OutcomeChainOnce,
-			wantScript:  "#!ipxe\nchain " + talosURL + "\n",
+			wantScript:  ChainScript(talosURL),
 			wantVersion: "v1.14.2",
 			wantPut:     &pxestate.Record{Image: "talos", Version: "v1.14.2", ProvisionedAt: testNow, Method: MethodChain},
 			wantGets:    1,
@@ -276,7 +276,7 @@ func TestBootDecisionTable(t *testing.T) {
 			state:       rec("rescue", "1"),
 			getErr:      errors.New("never read"),
 			wantOutcome: OutcomeChainAlways,
-			wantScript:  "#!ipxe\nchain " + talosPrefix + "rescue\n",
+			wantScript:  ChainScript(talosPrefix + "rescue"),
 			wantVersion: "1",
 		},
 	}
@@ -521,4 +521,10 @@ func TestDoneThenBootExits(t *testing.T) {
 	plan, script := p.Boot(ctx, testUUID, d)
 	assert.Equal(t, OutcomeProvisioned, plan.Outcome)
 	assert.Equal(t, ExitScript, script)
+}
+
+func TestChainScript(t *testing.T) {
+	assert.Equal(t,
+		"#!ipxe\nclear netX/ip ||\nclear netX/netmask ||\ndhcp\nchain https://example.test/a.ipxe\n",
+		ChainScript("https://example.test/a.ipxe"))
 }
